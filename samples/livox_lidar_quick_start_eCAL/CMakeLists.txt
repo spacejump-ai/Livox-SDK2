@@ -13,7 +13,7 @@ find_package(Protobuf REQUIRED)
 
 set(source_files
     main.cpp
-    pointcloud/pointcloudhandler.cpp
+    pointcloud/PointCloudHandler.cpp
 )
 
 include_directories(.

@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <cstdint> // Raspi. wolfgang+gemini
 
 namespace livox {
 namespace lidar {

@@ -31,6 +31,7 @@
 #include <functional>
 #include <vector>
 #include <atomic>
+#include <cstdint> // Raspi. wolfgang+gemini
 
 #include "livox_lidar_def.h"
 

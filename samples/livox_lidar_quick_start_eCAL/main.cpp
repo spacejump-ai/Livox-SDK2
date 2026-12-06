@@ -58,33 +58,42 @@ void init_eCAL(int argc, char** argv) {
   eCAL::Initialize(argc, argv, "Livox Mid360");
   // create publisher
 ///  publisher_pcl2 = eCAL::protobuf::CPublisher<pcl::PointCloud2>("MRL360");
-  publisher_pcl2 = eCAL::protobuf::CPublisher<pcl::PointCloud2>("meta_pcl");
+  publisher_pcl2 = eCAL::protobuf::CPublisher<pcl::PointCloud2>("meta_pcl"); // TMP
   printf("Ecal publisher created\n");
   // set eCAL state to healthy (--> eCAL Monitor)
   eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, "MRL360 eCAL publishers initialized");
 }
 
+int n_point_pkts = 0;
+std::vector<float> pts;
+
 void publish_pointloud2(const LivoxLidarEthernetPacket* data, eCAL::protobuf::CPublisher<pcl::PointCloud2>& publisher_pcl2) {
   // Create a protobuf message object
   pcl::PointCloud2 mrl360_pointcloud;
-  std::vector<float> pts;
   LivoxLidarCartesianHighRawPoint* p_point_data = (LivoxLidarCartesianHighRawPoint*)data->data;
   for (uint32_t i = 0; i < data->dot_num; i++)
   {
-    pts.push_back(p_point_data[i].x);
-    pts.push_back(p_point_data[i].y);
-    pts.push_back(p_point_data[i].z);
+    pts.push_back((float)p_point_data[i].x / 1000.0f); // [mm]
+    pts.push_back((float)p_point_data[i].y / 1000.0f);
+    pts.push_back((float)p_point_data[i].z / 1000.0f);
+    pts.push_back(p_point_data[i].reflectivity); // TMP --> Processed Intensity
     pts.push_back(p_point_data[i].reflectivity);
   }
-  // fill the protobuf message object
-  setPointCloud(&mrl360_pointcloud, { "x","y","z","reflectivity" }, pts);
-//  data->timestamp
-//  mrl360_pointcloud.mutable_header()->mutable_stamp()->set_secs(p.secs);
-//  mrl360_pointcloud.mutable_header()->mutable_stamp()->set_nsecs(p.nsecs);
-  // Send the message
-  publisher_pcl2.Send(mrl360_pointcloud);
+  n_point_pkts++;
+  if (n_point_pkts == 200) {
+    // fill the protobuf message object
+    setPointCloud(&mrl360_pointcloud, { "x","y","z","Processed Intensity","reflectivity" }, pts);
+    //  data->timestamp
+    //  mrl360_pointcloud.mutable_header()->mutable_stamp()->set_secs(p.secs);
+    //  mrl360_pointcloud.mutable_header()->mutable_stamp()->set_nsecs(p.nsecs);
+    // Send the message
+    publisher_pcl2.Send(mrl360_pointcloud);
+    printf("pointcloud2 published\n");
+    pts.clear();
+    n_point_pkts = 0;
+  }
 };
-#endif
+#endif // eCAL_ON
 
 void PointCloudCallback(uint32_t handle, const uint8_t dev_type, LivoxLidarEthernetPacket* data, void* client_data) {
   if (data == nullptr) {
@@ -101,6 +110,9 @@ void PointCloudCallback(uint32_t handle, const uint8_t dev_type, LivoxLidarEther
       //p_point_data[i].z;
 //      p_point_data[i].reflectivity;
     }
+#ifdef eCAL_ON
+    publish_pointloud2(data, publisher_pcl2);
+#endif
   }
   else if (data->data_type == kLivoxLidarCartesianCoordinateLowData) {
     LivoxLidarCartesianLowRawPoint *p_point_data = (LivoxLidarCartesianLowRawPoint *)data->data;
@@ -108,7 +120,7 @@ void PointCloudCallback(uint32_t handle, const uint8_t dev_type, LivoxLidarEther
     LivoxLidarSpherPoint* p_point_data = (LivoxLidarSpherPoint *)data->data;
   }
 
-  publish_pointloud2(data, publisher_pcl2);
+///  publish_pointloud2(data, publisher_pcl2);
 }
 
 void ImuDataCallback(uint32_t handle, const uint8_t dev_type,  LivoxLidarEthernetPacket* data, void* client_data) {

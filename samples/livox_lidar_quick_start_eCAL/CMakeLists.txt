@@ -34,7 +34,8 @@ set(protobuf_files
     ${CMAKE_CURRENT_SOURCE_DIR}/proto/foxglove/Vector3.proto
     ${CMAKE_CURRENT_SOURCE_DIR}/proto/foxglove/PointCloud.proto
     ${CMAKE_CURRENT_SOURCE_DIR}/proto/foxglove/PackedElementField.proto
-    ${CMAKE_CURRENT_SOURCE_DIR}/proto/foxglove/FrameTransform.proto # for IMU output
+#    ${CMAKE_CURRENT_SOURCE_DIR}/proto/foxglove/FrameTransform.proto # for IMU output
+    ${CMAKE_CURRENT_SOURCE_DIR}/proto/imu.proto
 )
 
 set(DEMO_NAME livox_lidar_quick_start_eCAL)

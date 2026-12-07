@@ -44,15 +44,15 @@
 // eCAL
 #include <ecal/ecal.h>
 #include <ecal/msg/protobuf/publisher.h>
-#include <ecal/msg/protobuf/subscriber.h>
 // proto i/o
-#include "pcl.pb.h"
-//#include "foxglove/PointCloud.pb.h"
-#include "PointCloudHandler.h"
-#include "pointcloud/hndl_foxcloud.hpp"
+#include "PointCloudHandler.h"            // handler pointcloud2 (ROS, HRL)
+#include "pointcloud/hndl_foxcloud.hpp"   // handler foxglove pointcloud
+#include "imu.pb.h"                       // IMU: accel + gyro
 
 eCAL::protobuf::CPublisher<pcl::PointCloud2> publisher_pcl2;
 eCAL::protobuf::CPublisher<foxglove::PointCloud> publisher_foxcloud;
+//eCAL::protobuf::CPublisher<foxglove::FrameTransform> publisher_imu;
+eCAL::protobuf::CPublisher<spacejump::Imu> publisher_imu;
 
 // (1) points from sensor
 int n_eth_point_packets = 0;
@@ -62,7 +62,7 @@ std::chrono::duration<double> dts_frame;
 int frame_cnt = 0;
 
 // (2) IMU from sensor
-// ...
+int imu_cnt = 0;
 
 
 void init_eCAL(int argc, char** argv) {
@@ -71,6 +71,8 @@ void init_eCAL(int argc, char** argv) {
   // create publisher
   publisher_pcl2 = eCAL::protobuf::CPublisher<pcl::PointCloud2>("meta_pcl");
   publisher_foxcloud = eCAL::protobuf::CPublisher<foxglove::PointCloud>("lidar/points"); // 2do: mid360 topic?
+//  publisher_imu = eCAL::protobuf::CPublisher<foxglove::FrameTransform>("lidar/imu");
+  publisher_imu = eCAL::protobuf::CPublisher<spacejump::Imu>("lidar/imu");
 
   printf("Ecal publisher created\n");
   // set eCAL state to healthy (--> eCAL Monitor)
@@ -139,7 +141,7 @@ void publish_pointloud2(eCAL::protobuf::CPublisher<pcl::PointCloud2>& publisher_
 
   // Send the message
   publisher_pcl2.Send(mid360_pointcloud);
-  printf("pointcloud2 published\n");
+  printf("mid360 pointcloud2 published\n");
 };
 
 void publish_foxcloud(eCAL::protobuf::CPublisher<foxglove::PointCloud>& pub) {
@@ -163,7 +165,7 @@ void publish_foxcloud(eCAL::protobuf::CPublisher<foxglove::PointCloud>& pub) {
 
   // Send the message
   pub.Send(pcl_fox_mid360);
-  std::string info = "RS_EM4 frame " + std::to_string(frame_cnt) + " published (foxgl.pcl)";
+  std::string info = "mid360 frame " + std::to_string(frame_cnt) + " published (foxgl.pcl)";
   eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, info.c_str());
 };
 #endif // eCAL_ON
@@ -211,6 +213,41 @@ void PointCloudCallback(uint32_t handle, const uint8_t dev_type, LivoxLidarEther
   }
 */
 }
+
+#ifdef eCAL_ON
+//void publish_imu_tf(eCAL::protobuf::CPublisher<foxglove::FrameTransform>& pub, LivoxLidarEthernetPacket* data) {
+void publish_imu_tf(eCAL::protobuf::CPublisher<spacejump::Imu>& pub, LivoxLidarEthernetPacket* data) {
+  // Create a protobuf message object
+  spacejump::Imu msg;
+
+  int64_t ts_packet = timestamp_from_bytes_le(data->timestamp);
+  std::chrono::duration<double> dts_packet(ts_packet);
+
+  LivoxLidarImuRawPoint* p_imu = (LivoxLidarImuRawPoint*)data->data;
+
+  msg.mutable_linear_acceleration()->set_x(p_imu->acc_x);
+  msg.mutable_linear_acceleration()->set_y(p_imu->acc_y);
+  msg.mutable_linear_acceleration()->set_z(p_imu->acc_z);
+  msg.mutable_angular_velocity()->set_x(p_imu->gyro_x);
+  msg.mutable_angular_velocity()->set_y(p_imu->gyro_y);
+  msg.mutable_angular_velocity()->set_z(p_imu->gyro_z);
+
+  // ----------------------------------------------------------------------
+  // set frame header, not eCAL time, but timestamp of first point in frame
+  // ----------------------------------------------------------------------
+  int64_t total_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_packet).count();
+  int64_t seconds = total_nanos / 1'000'000'000;
+  int64_t nanos = total_nanos % 1'000'000'000;
+  msg.mutable_timestamp()->set_seconds(seconds);
+  msg.mutable_timestamp()->set_nanos(nanos);
+
+  imu_cnt++;
+  // Send the message
+  pub.Send(msg);
+  std::string info = "mid360 imu " + std::to_string(imu_cnt) + " published (spacejump.imu)";
+  eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, info.c_str());
+};
+#endif // eCAL_ON
 
 void ImuDataCallback(uint32_t handle, const uint8_t dev_type,  LivoxLidarEthernetPacket* data, void* client_data) {
   if (data == nullptr) {

@@ -47,51 +47,124 @@
 #include <ecal/msg/protobuf/subscriber.h>
 // proto i/o
 #include "pcl.pb.h"
-#include "foxglove/LinePrimitive.pb.h"
-#include "foxglove/PointCloud.pb.h"
+//#include "foxglove/PointCloud.pb.h"
 #include "PointCloudHandler.h"
+#include "pointcloud/hndl_foxcloud.hpp"
 
 eCAL::protobuf::CPublisher<pcl::PointCloud2> publisher_pcl2;
+eCAL::protobuf::CPublisher<foxglove::PointCloud> publisher_foxcloud;
+
+// (1) points from sensor
+int n_eth_point_packets = 0;
+std::vector<float> pts;
+int64_t ts_frame; // points of first packet in frame
+std::chrono::duration<double> dts_frame;
+int frame_cnt = 0;
+
+// (2) IMU from sensor
+// ...
+
 
 void init_eCAL(int argc, char** argv) {
   // Initialize eCAL
   eCAL::Initialize(argc, argv, "Livox Mid360");
   // create publisher
-///  publisher_pcl2 = eCAL::protobuf::CPublisher<pcl::PointCloud2>("MRL360");
-  publisher_pcl2 = eCAL::protobuf::CPublisher<pcl::PointCloud2>("meta_pcl"); // TMP
+  publisher_pcl2 = eCAL::protobuf::CPublisher<pcl::PointCloud2>("meta_pcl");
+  publisher_foxcloud = eCAL::protobuf::CPublisher<foxglove::PointCloud>("lidar/points"); // 2do: mid360 topic?
+
   printf("Ecal publisher created\n");
   // set eCAL state to healthy (--> eCAL Monitor)
-  eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, "MRL360 eCAL publishers initialized");
+  eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, "mid360 eCAL publishers initialized");
 }
 
-int n_point_pkts = 0;
-std::vector<float> pts;
+// mid360 uint8_t timestamp[8] to int64_t
+int64_t timestamp_from_bytes_le(const uint8_t bytes[8]) {
+    int64_t value = 0;
+    for (int i = 0; i < 8; i++) {
+        value |= ((int64_t)bytes[i] << (8 * i));
+    }
+    return value;
+}
 
-void publish_pointloud2(const LivoxLidarEthernetPacket* data, eCAL::protobuf::CPublisher<pcl::PointCloud2>& publisher_pcl2) {
-  // Create a protobuf message object
-  pcl::PointCloud2 mrl360_pointcloud;
+// compute difference in nanos to first point in frame/pointcloud
+int64_t nanos_from_framestart(int64_t ts_packet) {
+  int64_t nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(ts_packet)).count();
+  std::chrono::duration<double> dts_packet(ts_packet);
+  int64_t dt_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_packet-dts_frame).count();
+  return dt_nanos;
+}
+
+void accumulate_packets(const LivoxLidarEthernetPacket* data, int64_t ts_packet) {
+  // new frame?
+  if (n_eth_point_packets==0) {
+    // set frame/pointcloud timestamp
+    ts_frame = ts_packet;
+    dts_frame = std::chrono::duration<double>(ts_frame);
+  }  
+
+  // compute ts for current packet points = difference in nanos to first point in frame/pointcloud
+  int64_t dt_nanos = nanos_from_framestart(ts_packet);
+
   LivoxLidarCartesianHighRawPoint* p_point_data = (LivoxLidarCartesianHighRawPoint*)data->data;
   for (uint32_t i = 0; i < data->dot_num; i++)
   {
-    pts.push_back((float)p_point_data[i].x / 1000.0f); // [mm]
-    pts.push_back((float)p_point_data[i].y / 1000.0f);
-    pts.push_back((float)p_point_data[i].z / 1000.0f);
-    pts.push_back(p_point_data[i].reflectivity); // TMP --> Processed Intensity
-    pts.push_back(p_point_data[i].reflectivity);
+    pts.emplace_back((float)p_point_data[i].x / 1000.0f); // [mm] to [m]
+    pts.emplace_back((float)p_point_data[i].y / 1000.0f);
+    pts.emplace_back((float)p_point_data[i].z / 1000.0f);
+    pts.emplace_back(p_point_data[i].reflectivity);       //   0..150 lambertian
+                                                          // 151..255 retro
+    // 2do Tag = point confidence level
+    pts.emplace_back((float)dt_nanos);                    // uint32
   }
-  n_point_pkts++;
-  if (n_point_pkts == 200) {
-    // fill the protobuf message object
-    setPointCloud(&mrl360_pointcloud, { "x","y","z","Processed Intensity","reflectivity" }, pts);
-    //  data->timestamp
-    //  mrl360_pointcloud.mutable_header()->mutable_stamp()->set_secs(p.secs);
-    //  mrl360_pointcloud.mutable_header()->mutable_stamp()->set_nsecs(p.nsecs);
-    // Send the message
-    publisher_pcl2.Send(mrl360_pointcloud);
-    printf("pointcloud2 published\n");
-    pts.clear();
-    n_point_pkts = 0;
-  }
+}
+
+void publish_pointloud2(eCAL::protobuf::CPublisher<pcl::PointCloud2>& publisher_pcl2) {
+  // Create a protobuf message object
+  pcl::PointCloud2 mid360_pointcloud;
+
+  // fill the protobuf message object
+  setPointCloud(&mid360_pointcloud, { "x","y","z","intensity","timestamp" }, pts);  // 2do: have individual field types
+                                                                                    // 2do: publish Tag
+
+  // ----------------------------------------------------------------------
+  // set frame header, not eCAL time, but timestamp of first point in frame
+  // ----------------------------------------------------------------------
+  int64_t total_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_frame).count();
+  int64_t seconds = total_nanos / 1'000'000'000;
+  int64_t nanos = total_nanos % 1'000'000'000;
+  mid360_pointcloud.mutable_header()->mutable_stamp()->set_secs(seconds);
+  mid360_pointcloud.mutable_header()->mutable_stamp()->set_nsecs(nanos);
+  mid360_pointcloud.mutable_header()->set_frame_id("mid360");
+  mid360_pointcloud.mutable_header()->set_seq(frame_cnt);
+
+  // Send the message
+  publisher_pcl2.Send(mid360_pointcloud);
+  printf("pointcloud2 published\n");
+};
+
+void publish_foxcloud(eCAL::protobuf::CPublisher<foxglove::PointCloud>& pub) {
+  // Create a protobuf message object
+  foxglove::PointCloud pcl_fox_mid360;
+
+  // fill the protobuf message object
+  fox::setPointCloud(&pcl_fox_mid360, { "x","y","z","intensity","timestamp" }, pts);  // 2do: have individual field types
+                                                                                      // 2do: publish Tag
+
+  // ----------------------------------------------------------------------
+  // set frame header, not eCAL time, but timestamp of first point in frame
+  // ----------------------------------------------------------------------
+  int64_t total_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_frame).count();
+  int64_t seconds = total_nanos / 1'000'000'000;
+  int64_t nanos = total_nanos % 1'000'000'000;
+  pcl_fox_mid360.mutable_timestamp()->set_seconds(seconds);
+  pcl_fox_mid360.mutable_timestamp()->set_nanos(nanos);
+  pcl_fox_mid360.set_frame_id("mid360");
+// no frame counter in foxglove::pointcloud
+
+  // Send the message
+  pub.Send(pcl_fox_mid360);
+  std::string info = "RS_EM4 frame " + std::to_string(frame_cnt) + " published (foxgl.pcl)";
+  eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, info.c_str());
 };
 #endif // eCAL_ON
 
@@ -101,26 +174,42 @@ void PointCloudCallback(uint32_t handle, const uint8_t dev_type, LivoxLidarEther
   }
   printf("point cloud handle: %u, data_num: %d, data_type: %d, length: %d, frame_counter: %d\n",
       handle, data->dot_num, data->data_type, data->length, data->frame_cnt);
-
-  if (data->data_type == kLivoxLidarCartesianCoordinateHighData) {
+/*  if (data->data_type == kLivoxLidarCartesianCoordinateHighData) {
     LivoxLidarCartesianHighRawPoint *p_point_data = (LivoxLidarCartesianHighRawPoint *)data->data;
     for (uint32_t i = 0; i < data->dot_num; i++) {
-      //p_point_data[i].x;
-      //p_point_data[i].y;
-      //p_point_data[i].z;
-//      p_point_data[i].reflectivity;
+      p_point_data[i].x;
+      p_point_data[i].y;
+      p_point_data[i].z;
+      p_point_data[i].reflectivity;
     }
+*/
+
 #ifdef eCAL_ON
-    publish_pointloud2(data, publisher_pcl2);
-#endif
+  int64_t ts_packet = timestamp_from_bytes_le(data->timestamp);
+  accumulate_packets(data, ts_packet);
+  n_eth_point_packets++;
+
+  if (n_eth_point_packets == 200) { // all packets collected -> publish pointcloud
+//    publish_pointloud2(publisher_pcl2);
+    publish_foxcloud(publisher_foxcloud);
+
+    int64_t dt_nanos = nanos_from_framestart(ts_packet);
+    float ms = dt_nanos / 1000000;
+    std::cout << "frame-span = " << ms << " [ms]." << std::endl;
+    frame_cnt++;
+
+    // reset frame/pointcloud
+    pts.clear();
+    n_eth_point_packets = 0;
   }
+#endif
+/*  }
   else if (data->data_type == kLivoxLidarCartesianCoordinateLowData) {
     LivoxLidarCartesianLowRawPoint *p_point_data = (LivoxLidarCartesianLowRawPoint *)data->data;
   } else if (data->data_type == kLivoxLidarSphericalCoordinateData) {
     LivoxLidarSpherPoint* p_point_data = (LivoxLidarSpherPoint *)data->data;
   }
-
-///  publish_pointloud2(data, publisher_pcl2);
+*/
 }
 
 void ImuDataCallback(uint32_t handle, const uint8_t dev_type,  LivoxLidarEthernetPacket* data, void* client_data) {
@@ -276,6 +365,11 @@ int main(int argc, char *argv[]) {
   sleep(300);
 #endif
   LivoxLidarSdkUninit();
+
+#ifdef eCAL_ON
+  eCAL::Finalize(); // finalize eCAL API
+#endif
+
   printf("Livox Quick Start Demo End!\n");
   return 0;
 }

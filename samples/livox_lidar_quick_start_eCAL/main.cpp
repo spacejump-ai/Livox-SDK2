@@ -51,6 +51,10 @@
 
 eCAL::protobuf::CPublisher<pcl::PointCloud2> publisher_pcl2;
 eCAL::protobuf::CPublisher<foxglove::PointCloud> publisher_foxcloud;
+<<<<<<< HEAD
+=======
+//eCAL::protobuf::CPublisher<foxglove::FrameTransform> publisher_imu;
+>>>>>>> cdd3b0b9fba9cca2c138c30ac22f05af43f8d4b7
 eCAL::protobuf::CPublisher<spacejump::Imu> publisher_imu;
 
 // (1) points from sensor
@@ -70,6 +74,10 @@ void init_eCAL(int argc, char** argv) {
   // create publisher
   publisher_pcl2 = eCAL::protobuf::CPublisher<pcl::PointCloud2>("meta_pcl");
   publisher_foxcloud = eCAL::protobuf::CPublisher<foxglove::PointCloud>("lidar/points"); // 2do: mid360 topic?
+<<<<<<< HEAD
+=======
+//  publisher_imu = eCAL::protobuf::CPublisher<foxglove::FrameTransform>("lidar/imu");
+>>>>>>> cdd3b0b9fba9cca2c138c30ac22f05af43f8d4b7
   publisher_imu = eCAL::protobuf::CPublisher<spacejump::Imu>("lidar/imu");
 
   printf("Ecal publisher created\n");
@@ -213,7 +221,12 @@ void PointCloudCallback(uint32_t handle, const uint8_t dev_type, LivoxLidarEther
 }
 
 #ifdef eCAL_ON
+<<<<<<< HEAD
 void publish_imu(eCAL::protobuf::CPublisher<spacejump::Imu>& pub, LivoxLidarEthernetPacket* data) {
+=======
+//void publish_imu_tf(eCAL::protobuf::CPublisher<foxglove::FrameTransform>& pub, LivoxLidarEthernetPacket* data) {
+void publish_imu_tf(eCAL::protobuf::CPublisher<spacejump::Imu>& pub, LivoxLidarEthernetPacket* data) {
+>>>>>>> cdd3b0b9fba9cca2c138c30ac22f05af43f8d4b7
   // Create a protobuf message object
   spacejump::Imu msg;
 
@@ -241,7 +254,11 @@ void publish_imu(eCAL::protobuf::CPublisher<spacejump::Imu>& pub, LivoxLidarEthe
   imu_cnt++;
   // Send the message
   pub.Send(msg);
+<<<<<<< HEAD
   std::string info = "mid360 imu msg " + std::to_string(imu_cnt) + " published (spacejump.imu)";
+=======
+  std::string info = "mid360 imu " + std::to_string(imu_cnt) + " published (spacejump.imu)";
+>>>>>>> cdd3b0b9fba9cca2c138c30ac22f05af43f8d4b7
   eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, info.c_str());
 };
 #endif // eCAL_ON

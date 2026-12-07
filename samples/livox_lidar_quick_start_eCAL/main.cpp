@@ -221,12 +221,7 @@ void PointCloudCallback(uint32_t handle, const uint8_t dev_type, LivoxLidarEther
 }
 
 #ifdef eCAL_ON
-<<<<<<< HEAD
 void publish_imu(eCAL::protobuf::CPublisher<spacejump::Imu>& pub, LivoxLidarEthernetPacket* data) {
-=======
-//void publish_imu_tf(eCAL::protobuf::CPublisher<foxglove::FrameTransform>& pub, LivoxLidarEthernetPacket* data) {
-void publish_imu_tf(eCAL::protobuf::CPublisher<spacejump::Imu>& pub, LivoxLidarEthernetPacket* data) {
->>>>>>> cdd3b0b9fba9cca2c138c30ac22f05af43f8d4b7
   // Create a protobuf message object
   spacejump::Imu msg;
 
@@ -254,11 +249,7 @@ void publish_imu_tf(eCAL::protobuf::CPublisher<spacejump::Imu>& pub, LivoxLidarE
   imu_cnt++;
   // Send the message
   pub.Send(msg);
-<<<<<<< HEAD
   std::string info = "mid360 imu msg " + std::to_string(imu_cnt) + " published (spacejump.imu)";
-=======
-  std::string info = "mid360 imu " + std::to_string(imu_cnt) + " published (spacejump.imu)";
->>>>>>> cdd3b0b9fba9cca2c138c30ac22f05af43f8d4b7
   eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, info.c_str());
 };
 #endif // eCAL_ON

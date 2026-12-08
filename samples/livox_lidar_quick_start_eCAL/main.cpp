@@ -54,14 +54,21 @@ eCAL::protobuf::CPublisher<foxglove::PointCloud> publisher_foxcloud;
 eCAL::protobuf::CPublisher<spacejump::Imu> publisher_imu;
 
 // (1) points from sensor
-int n_eth_point_packets = 0;
+uint n_eth_point_packets = 0;
 std::vector<float> pts;
-int64_t ts_frame; // points of first packet in frame
-std::chrono::duration<double> dts_frame;
-int frame_cnt = 0;
+//int64_t ts_frame;   // points of first packet in frame -> no, actually this is the
+uint64_t ts_frame;  // first point of the frame
+                    // mid360 is an oscillating LiDAR, it scans in a lissajous/flower pattern,
+                    // such each point has its own timestamp
+// -----------------------------------------------------------
+// mid360 timestamp is counted from sensor start, not Unix
+// well, there is no time SYNC (PTP, gPTP) currently available
+// -----------------------------------------------------------
+//std::chrono::duration<double> dts_frame; // <double>ts_frame
+uint frame_cnt = 0;
 
 // (2) IMU from sensor
-int imu_cnt = 0;
+uint imu_cnt = 0;
 
 
 void init_eCAL(int argc, char** argv) {
@@ -77,33 +84,38 @@ void init_eCAL(int argc, char** argv) {
   eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, "mid360 eCAL publishers initialized");
 }
 
-// mid360 uint8_t timestamp[8] to int64_t
-int64_t timestamp_from_bytes_le(const uint8_t bytes[8]) {
+/// -----------------------------------------------------------------------------------------------------------------------
+/// 12/8/2026, timestamp is way OFF 92... instead of 17..., also it doesn't change
+/// -> uint64_t instead of int64_t
+/// -> timespan, each pt. has its own timestamp and these are equally distributed in timespan
+///    https://livox-wiki-en.readthedocs.io/en/latest/tutorials/new_product/mid360/livox_eth_protocol_mid360.html#timestamp
+/// -----------------------------------------------------------------------------------------------------------------------
+
+// mid360 uint8_t timestamp[8] to int64_t ... now done with memcpy(), anyway signed int64_t is wrong
+/*int64_t timestamp_from_bytes_le(const uint8_t bytes[8]) {
   int64_t value = 0;
   for (int i = 0; i < 8; i++) {
     value |= ((int64_t)bytes[i] << (8 * i));
   }
   return value;
-}
+}*/
 
 // compute difference in nanos to first point in frame/pointcloud
-int64_t nanos_from_framestart(int64_t ts_packet) {
-  int64_t nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(ts_packet)).count();
-  std::chrono::duration<double> dts_packet(ts_packet);
-  int64_t dt_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_packet-dts_frame).count();
-  return dt_nanos;
+uint64_t nanos_from_framestart(uint64_t ts_packet) {
+  return ts_packet-ts_frame;
 }
 
-void accumulate_packets(const LivoxLidarEthernetPacket* data, int64_t ts_packet) {
+void accumulate_packet(const LivoxLidarEthernetPacket* data, uint64_t ts_packet) {
   // new frame?
   if (n_eth_point_packets==0) {
     // set frame/pointcloud timestamp
     ts_frame = ts_packet;
-    dts_frame = std::chrono::duration<double>(ts_frame);
-  }  
+//    dts_frame = std::chrono::duration<double>(ts_frame);
+  }
 
   // compute ts for current packet points = difference in nanos to first point in frame/pointcloud
-  int64_t dt_nanos = nanos_from_framestart(ts_packet);
+//  uint64_t dt_nanos = nanos_from_framestart(ts_packet);
+  uint64_t total_interval_ns = static_cast<uint64_t>(data->time_interval)*100; // us to ns
 
   LivoxLidarCartesianHighRawPoint* p_point_data = (LivoxLidarCartesianHighRawPoint*)data->data;
   for (uint32_t i = 0; i < data->dot_num; i++)
@@ -114,6 +126,12 @@ void accumulate_packets(const LivoxLidarEthernetPacket* data, int64_t ts_packet)
     pts.emplace_back(p_point_data[i].reflectivity);       //   0..150 lambertian
                                                           // 151..255 retro
     // 2do Tag = point confidence level
+//    pts.emplace_back((float)dt_nanos);                    // uint32
+    uint64_t point_offset_ns = (data->dot_num > 1)
+        ? (total_interval_ns * i) / (data->dot_num-1)
+        : 0;
+    int64_t ts_point = static_cast<int64_t>(ts_packet + point_offset_ns); // uint64 -> signed int64
+    int64_t dt_nanos = nanos_from_framestart(ts_point);
     pts.emplace_back((float)dt_nanos);                    // uint32
   }
 }
@@ -129,12 +147,12 @@ void publish_pointloud2(eCAL::protobuf::CPublisher<pcl::PointCloud2>& publisher_
   // ----------------------------------------------------------------------
   // set frame header, not eCAL time, but timestamp of first point in frame
   // ----------------------------------------------------------------------
-  int64_t total_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_frame).count();
+/*  int64_t total_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_frame).count();
   int64_t seconds = total_nanos / 1'000'000'000;
   int64_t nanos = total_nanos % 1'000'000'000;
   mid360_pointcloud.mutable_header()->mutable_stamp()->set_secs(seconds);
   mid360_pointcloud.mutable_header()->mutable_stamp()->set_nsecs(nanos);
-  mid360_pointcloud.mutable_header()->set_frame_id("mid360");
+*/  mid360_pointcloud.mutable_header()->set_frame_id("mid360");
   mid360_pointcloud.mutable_header()->set_seq(frame_cnt);
 
   // Send the message
@@ -153,11 +171,14 @@ void publish_foxcloud(eCAL::protobuf::CPublisher<foxglove::PointCloud>& pub) {
   // ----------------------------------------------------------------------
   // set frame header, not eCAL time, but timestamp of first point in frame
   // ----------------------------------------------------------------------
-  int64_t total_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_frame).count();
-  int64_t seconds = total_nanos / 1'000'000'000;
-  int64_t nanos = total_nanos % 1'000'000'000;
+/*  uint64_t total_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_frame).count();
+  uint64_t seconds = total_nanos / 1000000000;
+  uint64_t nanos = total_nanos % 1000000000;
   pcl_fox_mid360.mutable_timestamp()->set_seconds(seconds);
   pcl_fox_mid360.mutable_timestamp()->set_nanos(nanos);
+*/  constexpr int64_t nanos_per_sec = 1000000000LL;
+  pcl_fox_mid360.mutable_timestamp()->set_seconds(ts_frame / nanos_per_sec);
+  pcl_fox_mid360.mutable_timestamp()->set_nanos(static_cast<uint32_t>(ts_frame % nanos_per_sec));
   pcl_fox_mid360.set_frame_id("mid360");
 // no frame counter in foxglove::pointcloud
 
@@ -165,6 +186,9 @@ void publish_foxcloud(eCAL::protobuf::CPublisher<foxglove::PointCloud>& pub) {
   pub.Send(pcl_fox_mid360);
   std::string info = "mid360 frame " + std::to_string(frame_cnt) + " published (foxgl.pcl)";
   eCAL::Process::SetState(proc_sev_healthy, proc_sev_level1, info.c_str());
+
+//  printf("pointcloud, ts=%u\n", ts_frame);
+//  std::cout << "pointcloud, timestamp=" << ts_frame << std::endl;
 };
 #endif // eCAL_ON
 
@@ -172,8 +196,8 @@ void PointCloudCallback(uint32_t handle, const uint8_t dev_type, LivoxLidarEther
   if (data == nullptr) {
     return;
   }
-  printf("point cloud handle: %u, data_num: %d, data_type: %d, length: %d, frame_counter: %d\n",
-      handle, data->dot_num, data->data_type, data->length, data->frame_cnt);
+//  printf("point cloud handle: %u, data_num: %d, data_type: %d, length: %d, frame_counter: %d\n",
+//      handle, data->dot_num, data->data_type, data->length, data->frame_cnt);
 /*  if (data->data_type == kLivoxLidarCartesianCoordinateHighData) {
     LivoxLidarCartesianHighRawPoint *p_point_data = (LivoxLidarCartesianHighRawPoint *)data->data;
     for (uint32_t i = 0; i < data->dot_num; i++) {
@@ -185,17 +209,20 @@ void PointCloudCallback(uint32_t handle, const uint8_t dev_type, LivoxLidarEther
 */
 
 #ifdef eCAL_ON
-  int64_t ts_packet = timestamp_from_bytes_le(data->timestamp);
-  accumulate_packets(data, ts_packet);
+//  uint64_t ts_packet = timestamp_from_bytes_le(data->timestamp);
+  uint64_t ts_packet = 0;
+  std::memcpy(&ts_packet, data->timestamp, sizeof(uint64_t)); 
+  accumulate_packet(data, ts_packet);
   n_eth_point_packets++;
 
   if (n_eth_point_packets == 200) { // all packets collected -> publish pointcloud
 //    publish_pointloud2(publisher_pcl2);
     publish_foxcloud(publisher_foxcloud);
 
-    int64_t dt_nanos = nanos_from_framestart(ts_packet);
+    uint64_t dt_nanos = nanos_from_framestart(ts_packet);
     float ms = dt_nanos / 1000000;
-    std::cout << "frame-span = " << ms << " [ms]." << std::endl;
+//    std::cout << "frame-span = " << ms << " [ms]." << std::endl;
+    std::cout << "pointcloud, ts from sensor-start = " << ts_frame << ". frame-span = " << ms << " [ms]." << std::endl;
     frame_cnt++;
 
     // reset frame/pointcloud
@@ -217,7 +244,9 @@ void publish_imu(eCAL::protobuf::CPublisher<spacejump::Imu>& pub, LivoxLidarEthe
   // Create a protobuf message object
   spacejump::Imu msg;
 
-  int64_t ts_packet = timestamp_from_bytes_le(data->timestamp);
+//  int64_t ts_packet = timestamp_from_bytes_le(data->timestamp);
+  uint64_t ts_packet = 0;
+  std::memcpy(&ts_packet, data->timestamp, sizeof(uint64_t)); 
   std::chrono::duration<double> dts_packet(ts_packet);
 
   LivoxLidarImuRawPoint* p_imu = (LivoxLidarImuRawPoint*)data->data;
@@ -232,11 +261,10 @@ void publish_imu(eCAL::protobuf::CPublisher<spacejump::Imu>& pub, LivoxLidarEthe
   // ----------------------------------------------------------------------
   // set frame header, not eCAL time, but timestamp of first point in frame
   // ----------------------------------------------------------------------
-  int64_t total_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_packet).count();
-  int64_t seconds = total_nanos / 1'000'000'000;
-  int64_t nanos = total_nanos % 1'000'000'000;
-  msg.mutable_timestamp()->set_seconds(seconds);
-  msg.mutable_timestamp()->set_nanos(nanos);
+//  int64_t total_nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(dts_packet).count();
+  constexpr int64_t nanos_per_sec = 1000000000LL;
+  msg.mutable_timestamp()->set_seconds(ts_packet / nanos_per_sec);
+  msg.mutable_timestamp()->set_nanos(static_cast<uint32_t>(ts_packet % nanos_per_sec));
 
   imu_cnt++;
   // Send the message
@@ -250,8 +278,8 @@ void ImuDataCallback(uint32_t handle, const uint8_t dev_type,  LivoxLidarEtherne
   if (data == nullptr) {
     return;
   } 
-  printf("Imu data callback handle:%u, data_num:%u, data_type:%u, length:%u, frame_counter:%u.\n",
-      handle, data->dot_num, data->data_type, data->length, data->frame_cnt);
+//  printf("Imu data callback handle:%u, data_num:%u, data_type:%u, length:%u, frame_counter:%u.\n",
+//      handle, data->dot_num, data->data_type, data->length, data->frame_cnt);
 
   publish_imu(publisher_imu, data);
 }
